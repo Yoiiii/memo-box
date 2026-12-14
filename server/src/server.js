@@ -268,12 +268,13 @@ export async function createZDropServer(overrides = {}) {
         }
         if (method === 'DELETE') {
           const existing = storage.findNoteForUser(user.dir, noteId);
-          const ok = await storage.deleteNote(user.dir, noteId);
+          const deleteFiles = urlObj.searchParams.get('deleteFiles') === 'true';
+          const ok = await storage.deleteNote(user.dir, noteId, { deleteFiles });
           if (!ok) return sendJson(res, 404, { error: '记录不存在或无权访问' });
           const evt = { event: 'note.deleted', space: existing.space, id: noteId };
           if (existing.space === 'shared') wsHub.broadcastToAll(evt);
           else wsHub.broadcastToUser(user.id, evt);
-          return sendJson(res, 200, { ok: true });
+          return sendJson(res, 200, { ok: true, deletedFiles: deleteFiles });
         }
       }
 
@@ -289,6 +290,12 @@ export async function createZDropServer(overrides = {}) {
           totalChunks: body.totalChunks
         });
         return sendJson(res, 201, { upload: meta });
+      }
+
+      const abortUploadMatch = pathname.match(/^\/api\/uploads\/([^/]+)$/);
+      if (method === 'DELETE' && abortUploadMatch) {
+        const ok = await storage.abortChunkUpload(user.dir, abortUploadMatch[1]);
+        return sendJson(res, 200, { ok });
       }
 
       const chunkMatch = pathname.match(/^\/api\/uploads\/([^/]+)\/(\d+)$/);

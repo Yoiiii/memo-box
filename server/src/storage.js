@@ -395,12 +395,41 @@ export class StorageEngine {
     return updated;
   }
 
-  async deleteNote(userDir, noteId) {
+  async deleteNote(userDir, noteId, { deleteFiles = false } = {}) {
     const existing = this.findNoteForUser(userDir, noteId);
     if (!existing) return false;
     const { abs } = this.resolveScopedPath(userDir, existing.mdPath);
     await fs.rm(abs, { force: true });
     this.notesByPath.delete(existing.mdPath);
+
+    if (deleteFiles && Array.isArray(existing.attachments)) {
+      for (const att of existing.attachments) {
+        if (!att?.path) continue;
+        try {
+          const { abs: attAbs } = this.resolveScopedPath(userDir, att.path);
+          await fs.rm(attAbs, { force: true });
+        } catch {
+          // 忽略已手动删除或不可访问的附件
+        }
+      }
+    }
+    return true;
+  }
+
+  /**
+   * 中断分片上传时清理临时分片目录
+   */
+  async abortChunkUpload(userDir, uploadId) {
+    const safeId = sanitizeFilename(uploadId);
+    const tmpDir = path.join(this.config.systemDir, 'uploads', safeId);
+    const metaPath = path.join(tmpDir, 'meta.json');
+    try {
+      const meta = JSON.parse(await fs.readFile(metaPath, 'utf8'));
+      if (meta.userDir !== userDir) return false;
+    } catch {
+      return false;
+    }
+    await fs.rm(tmpDir, { recursive: true, force: true });
     return true;
   }
 

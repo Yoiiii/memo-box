@@ -41,7 +41,7 @@ export class MemoBoxClient {
     }
   }
 
-  async request(method, path, { body, rawBody, headers = {} } = {}) {
+  async request(method, path, { body, rawBody, headers = {}, signal } = {}) {
     const url = `${this.serverUrl}${path}`;
     const h = this.headers(headers);
     let payload = rawBody;
@@ -49,7 +49,7 @@ export class MemoBoxClient {
       h['Content-Type'] = 'application/json';
       payload = JSON.stringify(body);
     }
-    const res = await fetch(url, { method, headers: h, body: payload });
+    const res = await fetch(url, { method, headers: h, body: payload, signal });
     const text = await res.text();
     let data = null;
     try {
@@ -87,14 +87,23 @@ export class MemoBoxClient {
   getTags(space = 'private') { return this.request('GET', `/api/tags?space=${encodeURIComponent(space)}`); }
   createNote(payload) { return this.request('POST', '/api/notes', { body: { ...payload, device: this.deviceName } }); }
   updateNote(id, patch) { return this.request('PATCH', `/api/notes/${encodeURIComponent(id)}`, { body: patch }); }
-  deleteNote(id) { return this.request('DELETE', `/api/notes/${encodeURIComponent(id)}`); }
+  deleteNote(id, { deleteFiles = false } = {}) {
+    return this.request('DELETE', `/api/notes/${encodeURIComponent(id)}?deleteFiles=${deleteFiles ? 'true' : 'false'}`);
+  }
 
-  async uploadFile(file, { space = 'private', content = '', noAI = false, onProgress } = {}) {
+  async uploadFile(file, { space = 'private', content = '', noAI = false, onProgress, signal } = {}) {
+    if (signal?.aborted) {
+      const err = new Error('上传已中断');
+      err.name = 'AbortError';
+      throw err;
+    }
+
     if (file.size <= CHUNK_THRESHOLD) {
       onProgress?.(25);
       const buf = await file.arrayBuffer();
       const res = await this.request('POST', '/api/files', {
         rawBody: buf,
+        signal,
         headers: {
           'Content-Type': file.type || 'application/octet-stream',
           'X-Filename': encodeURIComponent(file.name),
@@ -111,6 +120,7 @@ export class MemoBoxClient {
     const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
     onProgress?.(5);
     const { upload } = await this.request('POST', '/api/uploads/init', {
+      signal,
       body: {
         space,
         filename: file.name,
@@ -121,32 +131,45 @@ export class MemoBoxClient {
     });
     onProgress?.(8);
 
-    for (let i = 0; i < totalChunks; i++) {
-      const start = i * CHUNK_SIZE;
-      const end = Math.min(start + CHUNK_SIZE, file.size);
-      const sliceBuf = await file.slice(start, end).arrayBuffer();
-      let lastErr = null;
-      for (let attempt = 0; attempt < 2; attempt++) {
-        try {
-          await this.request('PUT', `/api/uploads/${encodeURIComponent(upload.uploadId)}/${i}`, {
-            rawBody: sliceBuf,
-            headers: { 'Content-Type': 'application/octet-stream' }
-          });
-          lastErr = null;
-          break;
-        } catch (err) {
-          lastErr = err;
+    try {
+      for (let i = 0; i < totalChunks; i++) {
+        if (signal?.aborted) {
+          const err = new Error('上传已中断');
+          err.name = 'AbortError';
+          throw err;
         }
+        const start = i * CHUNK_SIZE;
+        const end = Math.min(start + CHUNK_SIZE, file.size);
+        const sliceBuf = await file.slice(start, end).arrayBuffer();
+        let lastErr = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            await this.request('PUT', `/api/uploads/${encodeURIComponent(upload.uploadId)}/${i}`, {
+              rawBody: sliceBuf,
+              signal,
+              headers: { 'Content-Type': 'application/octet-stream' }
+            });
+            lastErr = null;
+            break;
+          } catch (err) {
+            if (err.name === 'AbortError' || signal?.aborted) throw err;
+            lastErr = err;
+          }
+        }
+        if (lastErr) throw lastErr;
+        onProgress?.(Math.min(95, 8 + Math.round(((i + 1) / totalChunks) * 87)));
       }
-      if (lastErr) throw lastErr;
-      onProgress?.(Math.min(95, 8 + Math.round(((i + 1) / totalChunks) * 87)));
-    }
 
-    const done = await this.request('POST', `/api/uploads/${encodeURIComponent(upload.uploadId)}/complete`, {
-      body: { content, device: this.deviceName, noAI }
-    });
-    onProgress?.(100);
-    return done;
+      const done = await this.request('POST', `/api/uploads/${encodeURIComponent(upload.uploadId)}/complete`, {
+        signal,
+        body: { content, device: this.deviceName, noAI }
+      });
+      onProgress?.(100);
+      return done;
+    } catch (err) {
+      this.request('DELETE', `/api/uploads/${encodeURIComponent(upload.uploadId)}`).catch(() => {});
+      throw err;
+    }
   }
 
   async fetchFileBlobUrl(relPath) {

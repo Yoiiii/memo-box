@@ -91,7 +91,10 @@ export default function MobileChat({
   const [input, setInput] = useState('');
   const [noAI, setNoAI] = useState(false);
   const [sending, setSending] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState(null);
+  const [uploadTasks, setUploadTasks] = useState([]);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteWithFiles, setDeleteWithFiles] = useState(true);
+  const [deleting, setDeleting] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [editingText, setEditingText] = useState('');
   const [aiBusyId, setAiBusyId] = useState(null);
@@ -107,6 +110,7 @@ export default function MobileChat({
   const imageInputRef = useRef(null);
   const inputRef = useRef(null);
   const noteRefs = useRef(new Map());
+  const uploadControllersRef = useRef(new Map());
 
   const showToast = (msg) => {
     setToast(msg);
@@ -139,26 +143,72 @@ export default function MobileChat({
     loadData();
   }, [space, filterType, activeTag, searchQuery]);
 
+  const updateUploadTask = (id, patch) => {
+    setUploadTasks((prev) => prev.map((t) => (t.id === id ? { ...t, ...patch } : t)));
+  };
+
+  const cancelUploadTask = (id) => {
+    const ctrl = uploadControllersRef.current.get(id);
+    if (ctrl) ctrl.abort();
+    updateUploadTask(id, { status: 'aborted' });
+  };
+
+  const cancelAllUploads = () => {
+    for (const ctrl of uploadControllersRef.current.values()) ctrl.abort();
+    setUploadTasks((prev) =>
+      prev.map((t) => (t.status === 'queued' || t.status === 'uploading' ? { ...t, status: 'aborted' } : t))
+    );
+  };
+
   const handleFiles = async (fileList, customCaption = '') => {
     const files = Array.from(fileList || []);
-    for (const file of files) {
-      setUploadProgress({ name: file.name, percent: 5 });
+    if (files.length === 0) return;
+
+    const caption = customCaption || input.trim();
+    const isPrivateNoAI = noAI;
+    if (!customCaption) setInput('');
+
+    const batch = files.map((file, idx) => {
+      const id = `mup_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+      const controller = new AbortController();
+      uploadControllersRef.current.set(id, controller);
+      return {
+        id,
+        file,
+        controller,
+        task: { id, name: file.name, size: file.size, percent: 0, status: 'queued', error: '' }
+      };
+    });
+
+    setUploadTasks((prev) => [...prev, ...batch.map((b) => b.task)]);
+
+    for (const item of batch) {
+      if (item.controller.signal.aborted) continue;
+      updateUploadTask(item.id, { status: 'uploading', percent: 3 });
       try {
-        const res = await client.uploadFile(file, {
+        const res = await client.uploadFile(item.file, {
           space,
-          content: customCaption || input.trim(),
-          noAI,
-          onProgress: (percent) => setUploadProgress({ name: file.name, percent })
+          content: caption,
+          noAI: isPrivateNoAI,
+          signal: item.controller.signal,
+          onProgress: (percent) => updateUploadTask(item.id, { percent })
         });
         setNotes((prev) => [...prev, res.note]);
-        showToast(`已收纳：${file.name}`);
+        updateUploadTask(item.id, { status: 'done', percent: 100 });
       } catch (err) {
-        showToast(`上传失败：${err.message}`);
+        if (err.name === 'AbortError' || item.controller.signal.aborted) {
+          updateUploadTask(item.id, { status: 'aborted' });
+        } else {
+          updateUploadTask(item.id, { status: 'error', error: err.message });
+        }
       } finally {
-        setUploadProgress(null);
+        uploadControllersRef.current.delete(item.id);
       }
     }
-    if (!customCaption) setInput('');
+
+    setTimeout(() => {
+      setUploadTasks((prev) => prev.filter((t) => t.status === 'queued' || t.status === 'uploading' || t.status === 'error'));
+    }, 2500);
   };
 
   // 处理来自 Android 系统分享菜单的文字 / 图片 / 文件
@@ -276,12 +326,24 @@ export default function MobileChat({
     }
   };
 
-  const handleDelete = async (id) => {
+  const requestDelete = (note) => {
+    setDeleteTarget(note);
+    setDeleteWithFiles(true);
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
     try {
-      await client.deleteNote(id);
-      setNotes((prev) => prev.filter((n) => n.id !== id));
+      const hasFiles = (deleteTarget.attachments || []).length > 0;
+      await client.deleteNote(deleteTarget.id, { deleteFiles: hasFiles ? deleteWithFiles : false });
+      setNotes((prev) => prev.filter((n) => n.id !== deleteTarget.id));
+      showToast(hasFiles && deleteWithFiles ? '已删除记录及对应文件' : '已删除记录');
+      setDeleteTarget(null);
     } catch (err) {
       showToast(err.message);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -465,17 +527,60 @@ export default function MobileChat({
         </div>
       )}
 
-      {(toast || uploadProgress) && (
+      {(toast || uploadTasks.length > 0) && (
         <div className="px-3.5 pt-2 space-y-1.5 shrink-0">
-          {uploadProgress && (
-            <div className="rounded-xl ag-bubble px-3 py-2 text-xs">
-              <div className="flex justify-between mb-1">
-                <span className="truncate">上传 {uploadProgress.name}</span>
-                <span style={{ color: 'var(--theme-color)' }}>{uploadProgress.percent}%</span>
+          {uploadTasks.length > 0 && (
+            <div className="rounded-xl ag-bubble p-2.5 space-y-2 text-xs max-h-40 overflow-y-auto">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-medium text-main">
+                  上传队列 ({uploadTasks.filter((t) => t.status === 'done').length}/{uploadTasks.length})
+                </span>
+                <div className="flex items-center gap-2">
+                  {uploadTasks.some((t) => t.status === 'queued' || t.status === 'uploading') && (
+                    <button onClick={cancelAllUploads} className="text-rose-500">全部中断</button>
+                  )}
+                  {uploadTasks.every((t) => t.status !== 'queued' && t.status !== 'uploading') && (
+                    <button onClick={() => setUploadTasks([])} className="text-muted">清空</button>
+                  )}
+                </div>
               </div>
-              <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--ag-nav-hover)' }}>
-                <div className="h-full transition-all" style={{ width: `${uploadProgress.percent}%`, background: 'var(--theme-color)' }} />
-              </div>
+              {uploadTasks.map((t) => (
+                <div key={t.id} className="space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="truncate text-main">{t.name}</span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="text-muted">
+                        {t.status === 'queued'
+                          ? '等待中'
+                          : t.status === 'uploading'
+                          ? `${t.percent}%`
+                          : t.status === 'done'
+                          ? '已完成'
+                          : t.status === 'aborted'
+                          ? '已中断'
+                          : '失败'}
+                      </span>
+                      {(t.status === 'queued' || t.status === 'uploading') && (
+                        <button
+                          onClick={() => cancelUploadTask(t.id)}
+                          className="px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-500 text-[10px]"
+                        >
+                          中断
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="w-full h-1 rounded-full overflow-hidden" style={{ background: 'var(--ag-nav-hover)' }}>
+                    <div
+                      className="h-full transition-all"
+                      style={{
+                        width: `${t.percent}%`,
+                        background: t.status === 'error' || t.status === 'aborted' ? '#E11D48' : 'var(--theme-color)'
+                      }}
+                    />
+                  </div>
+                </div>
+              ))}
             </div>
           )}
           {toast && <div className="rounded-xl ag-bubble px-3 py-1.5 text-xs text-main">{toast}</div>}
@@ -604,7 +709,7 @@ export default function MobileChat({
                       <Sparkles className={`w-3.5 h-3.5 ${aiBusyId === note.id ? 'animate-spin' : ''}`} />
                     </button>
                   )}
-                  <button onClick={() => handleDelete(note.id)} className="p-1.5 rounded-md ag-nav-item text-rose-500">
+                  <button onClick={() => requestDelete(note)} className="p-1.5 rounded-md ag-nav-item text-rose-500">
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
@@ -657,6 +762,37 @@ export default function MobileChat({
           </div>
         </div>
       </div>
+
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-5">
+          <div className="w-full max-w-sm rounded-2xl border ag-border p-4 space-y-3.5 text-xs shadow-2xl" style={{ background: 'var(--ag-bg)' }}>
+            <div className="text-sm font-semibold text-main">确认删除这条记录？</div>
+            <div className="rounded-xl ag-sidebar border ag-border p-2.5 text-sub break-all max-h-24 overflow-y-auto">
+              {deleteTarget.content || deleteTarget.attachments?.[0]?.name || '选中的记录'}
+            </div>
+            {deleteTarget.attachments?.length > 0 && (
+              <label className="flex items-center gap-2 text-main">
+                <input
+                  type="checkbox"
+                  checked={deleteWithFiles}
+                  onChange={(e) => setDeleteWithFiles(e.target.checked)}
+                  className="w-4 h-4"
+                  style={{ accentColor: 'var(--theme-color)' }}
+                />
+                <span>同时删除极空间中对应的原始文件 ({deleteTarget.attachments.length} 个)</span>
+              </label>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <button onClick={() => setDeleteTarget(null)} disabled={deleting} className="px-3.5 py-2 rounded-lg ag-nav-item">
+                取消
+              </button>
+              <button onClick={confirmDelete} disabled={deleting} className="px-4 py-2 rounded-lg bg-rose-500 text-white font-medium disabled:opacity-50">
+                {deleting ? '删除中...' : '确认删除'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showSettings && (
         <MobileSettings

@@ -1,6 +1,6 @@
 {
   "name": "memobox-desktop",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "拾光盒 · MemoBox Windows 客户端（右下角悬浮小窗 + 完整主窗口）",
   "main": "electron/main.cjs",
   "scripts": {
@@ -16,7 +16,7 @@
     "appId": "cn.shawyoi.memobox",
     "productName": "拾光盒-MemoBox",
     "directories": {
-      "output": "release-v1.0.2"
+      "output": "release-v1.0.3"
     },
     "files": [
       "dist/**/*",
