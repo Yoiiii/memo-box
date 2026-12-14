@@ -1,0 +1,13 @@
+{
+  "name": "zdrop-server",
+  "version": "0.1.0",
+  "description": "ZDrop 极空间 Z2Pro 纯文件多账号 AI 文件传输助手服务端",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/e2e.test.js"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

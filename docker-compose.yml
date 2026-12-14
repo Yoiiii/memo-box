@@ -1,0 +1,34 @@
+services:
+  zdrop-server:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    image: zdrop-server:latest
+    container_name: zdrop-server
+    restart: unless-stopped
+    environment:
+      - PORT=8787
+      - ZDROP_DATA_DIR=/data/FileHelper
+      # 客户端隐身握手密钥（强烈建议配置，客户端同步填入，浏览器/扫描器访问一律返 404）
+      - ZDROP_CLIENT_SECRET=${ZDROP_CLIENT_SECRET:-}
+      # 留空则首次启动自动生成并持久化到 /data/FileHelper/.system/master.key
+      - ZDROP_MASTER_SECRET=${ZDROP_MASTER_SECRET:-}
+      # 物理盘低于 5GB 时预警并停止写入（单位：字节）
+      - ZDROP_MIN_FREE_BYTES=5368709120
+    volumes:
+      # 极空间 Z2Pro 共享目录映射：请将左侧路径替换为你极空间上的实际目录
+      - ${ZSPACE_DATA_PATH:-./data/FileHelper}:/data/FileHelper
+    ports:
+      # 局域网直连调试端口（若仅走 Cloudflare Tunnel，可注释掉 ports）
+      - "8787:8787"
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: zdrop-tunnel
+    restart: unless-stopped
+    depends_on:
+      - zdrop-server
+    command: tunnel --no-autoupdate run --token ${CF_TUNNEL_TOKEN}
+    profiles:
+      # 配置好 CF_TUNNEL_TOKEN 后，用 `docker compose --profile tunnel up -d` 一起启动
+      - tunnel

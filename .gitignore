@@ -1,0 +1,40 @@
+# Dependencies
+node_modules/
+
+# Environment & local secrets / data
+.env
+.env.*
+!.env.example
+data/
+server/data/
+*.key
+
+# Desktop (Electron + Vite) build outputs
+desktop/dist/
+desktop/release/
+desktop/release-*/
+*.exe
+*.msi
+*.dmg
+*.AppImage
+
+# Mobile (Capacitor + Android) build outputs & local SDK config
+mobile/dist/
+mobile/android/.gradle/
+mobile/android/build/
+mobile/android/app/build/
+mobile/android/local.properties
+mobile/android/capacitor-cordova-android-plugins/build/
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Logs & OS / IDE files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.iml
